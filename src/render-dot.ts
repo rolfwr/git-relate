@@ -12,7 +12,7 @@ function getNodeDecl(
   const shortRev = rev.substring(0, 8);
   const lines = [...nameList, shortRev];
   if (message) {
-    lines.push(message);
+    lines.push(message.length > 30 ? message.substring(0, 29) + "…" : message);
   }
   if (date) {
     lines.push(date);

@@ -3,7 +3,7 @@ import { Command } from "commander";
 import { buildRevisionGraph } from "./graph.js";
 import { renderDot } from "./render-dot.js";
 import { renderFancy, renderAscii, hasTerminalCapabilities } from "./render-text.js";
-import { renderImage, canRenderInlineImage } from "./render-image.js";
+import { renderInlineImage, displayImage, canRenderInlineImage } from "./render-image.js";
 
 const program = new Command();
 
@@ -25,10 +25,9 @@ program
     } else if (opts.unicode) {
       console.log(renderFancy(graph));
     } else if (opts.display) {
-      renderImage(graph);
+      displayImage(graph);
     } else if (canRenderInlineImage()) {
-        // Auto-detect: use inline image if available, otherwise text
-        renderImage(graph);
+        renderInlineImage(graph);
       } else {
         const caps = hasTerminalCapabilities();
         if (caps.unicode) {

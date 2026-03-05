@@ -32,12 +32,11 @@ export function findCommonAncestor(rev1: string, rev2: string): string {
 }
 
 export function getCommitDate(rev: string): string {
-  return gitExec(`git show -s --format=%ci ${rev}`);
+  return gitExec(`git show -s --format=%cs ${rev}`);
 }
 
 export function getCommitMessage(rev: string): string {
-  const fullMessage = gitExec(`git show -s --format=%s ${rev}`);
-  return fullMessage.substring(0, 30);
+  return gitExec(`git show -s --format=%s ${rev}`);
 }
 
 export function countCommitsBetween(rev1: string, rev2: string): number {

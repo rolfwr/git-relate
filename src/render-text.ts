@@ -18,13 +18,13 @@ const UNICODE_CHARS = {
 };
 
 const COLORS = {
-  node: chalk.cyan.bold,
+  node: chalk.whiteBright.bold,
   label: chalk.white,
   edge: chalk.gray,
-  edgeLabel: chalk.yellow,
-  revName: chalk.green.bold,
-  hash: chalk.gray,
-  message: chalk.white,
+  edgeLabel: chalk.gray,
+  revName: chalk.whiteBright.underline,
+  hash: chalk.whiteBright.underline,
+  message: chalk.green,
   date: chalk.gray,
 };
 
@@ -261,22 +261,106 @@ function minimizeCrossings(
   }
 }
 
-function formatNodeLabel(node: NodeInfo, useColor: boolean): string {
-  const parts: string[] = [];
+interface LabelSegment {
+  text: string;
+  colorFn?: (s: string) => string;
+}
+
+function fitMessage(message: string, maxLen: number): string {
+  if (message.length > maxLen) {
+    return message.substring(0, maxLen - 1) + "…";
+  }
+  return message;
+}
+
+function formatNodeSegments(node: NodeInfo, useColor: boolean, labelWidth: number): LabelSegment[] {
+  const segments: LabelSegment[] = [];
   if (node.names.length > 0) {
     const nameStr = node.names.join(", ");
-    parts.push(useColor ? COLORS.revName(nameStr) : nameStr);
+    segments.push({ text: nameStr, colorFn: useColor ? COLORS.revName : undefined });
   }
-  parts.push(useColor ? COLORS.hash(node.shortRev) : node.shortRev);
+  segments.push({ text: node.shortRev, colorFn: useColor ? COLORS.hash : undefined });
   if (node.revInfo.message) {
-    parts.push(
-      useColor ? COLORS.message(node.revInfo.message) : node.revInfo.message,
-    );
+    // Calculate space used by other parts: each segment separated by "  " (2 chars)
+    const otherWidth = segments.reduce((sum, s) => sum + s.text.length, 0)
+      + segments.length * 2  // gaps between existing segments + gap before message
+      + (node.revInfo.date ? 2 + node.revInfo.date.length : 0);  // gap + date after message
+    const available = labelWidth - otherWidth;
+    const maxLen = Math.max(30, available);
+    segments.push({ text: fitMessage(node.revInfo.message, maxLen), colorFn: useColor ? COLORS.message : undefined });
   }
   if (node.revInfo.date) {
-    parts.push(useColor ? COLORS.date(node.revInfo.date) : node.revInfo.date);
+    segments.push({ text: node.revInfo.date, colorFn: useColor ? COLORS.date : undefined });
   }
-  return parts.join("  ");
+  return segments;
+}
+
+function renderSegments(segments: LabelSegment[]): string {
+  return segments.map(s => s.colorFn ? s.colorFn(s.text) : s.text).join("  ");
+}
+
+function renderSegmentsPadded(segments: LabelSegment[], width: number): string | null {
+  // If all segments fit on one line, render with padding before the last segment
+  // so that dates align at the right edge. Returns null if it doesn't fit.
+  if (segments.length < 2) return null;
+  const totalPlain = segments.reduce((sum, s) => sum + s.text.length, 0)
+    + (segments.length - 1) * 2;
+  if (totalPlain > width) return null;
+
+  const padding = width - totalPlain;
+  const parts: string[] = [];
+  for (let i = 0; i < segments.length; i++) {
+    const s = segments[i];
+    const text = s.colorFn ? s.colorFn(s.text) : s.text;
+    if (i === 0) {
+      parts.push(text);
+    } else if (i === segments.length - 1) {
+      parts.push(" ".repeat(2 + padding) + text);
+    } else {
+      parts.push("  " + text);
+    }
+  }
+  return parts.join("");
+}
+
+function wrapSegments(segments: LabelSegment[], width: number): string[] {
+  if (width < 10) return [renderSegments(segments)];
+
+  // Build a flat list of words, each tagged with its colorFn.
+  // Segments are separated by double-space gaps.
+  const words: { word: string; colorFn?: (s: string) => string; gapBefore: number }[] = [];
+  for (let si = 0; si < segments.length; si++) {
+    const seg = segments[si];
+    const segWords = seg.text.split(/\s+/).filter(w => w.length > 0);
+    for (let wi = 0; wi < segWords.length; wi++) {
+      const gapBefore = words.length === 0 ? 0 : (wi === 0 ? 2 : 1);
+      words.push({ word: segWords[wi], colorFn: seg.colorFn, gapBefore });
+    }
+  }
+
+  const lines: string[] = [];
+  let currentLine = "";
+  let currentWidth = 0;
+
+  for (const { word, colorFn, gapBefore } of words) {
+    const wordLen = word.length;
+    const neededWidth = currentWidth === 0 ? wordLen : gapBefore + wordLen;
+
+    if (currentWidth > 0 && currentWidth + neededWidth > width) {
+      lines.push(currentLine);
+      const colored = colorFn ? colorFn(word) : word;
+      currentLine = colored;
+      currentWidth = wordLen;
+    } else {
+      const gap = currentWidth === 0 ? "" : " ".repeat(gapBefore);
+      const colored = colorFn ? colorFn(word) : word;
+      currentLine += gap + colored;
+      currentWidth += neededWidth;
+    }
+  }
+  if (currentLine) lines.push(currentLine);
+
+  return lines.length > 0 ? lines : [""];
 }
 
 function formatEdgeLabel(rev: string, ancestor: string): string {
@@ -514,30 +598,58 @@ function renderGrid(
     }
   }
 
+  // Build vertical stem patterns for continuation lines
+  const verticalChars = fancy
+    ? new Set([UNICODE_CHARS.vertical, UNICODE_CHARS.cross])
+    : new Set(["|", "+"]);
+
+  function buildStemPattern(row: number): string {
+    const stemRow = row + 1 < gridHeight ? row + 1 : row;
+    return grid[stemRow]
+      .map(ch => verticalChars.has(ch) ? ch : " ")
+      .join("");
+  }
+
   // Convert grid to strings with node labels
+  const termWidth = process.stdout.columns ?? 80;
+  const labelWidth = termWidth - gridWidth - 2;
   const lines: string[] = [];
+
   for (let row = 0; row < gridHeight; row++) {
-    let line = grid[row].join("");
+    const gridLine = grid[row].join("");
 
     const nodeIndex = Math.floor(row / 2);
     if (row % 2 === 0 && nodeIndex < nodes.length) {
-      const label = formatNodeLabel(nodes[nodeIndex], fancy);
-      line += "  " + label;
+      const segments = formatNodeSegments(nodes[nodeIndex], fancy, labelWidth);
+      const padded = renderSegmentsPadded(segments, labelWidth);
+      if (padded !== null) {
+        const firstLine = gridLine + "  " + padded;
+        lines.push(fancy ? colorizeGrid(firstLine).trimEnd() : firstLine.trimEnd());
+      } else {
+        const wrappedLines = wrapSegments(segments, labelWidth);
+        const firstLine = gridLine + "  " + wrappedLines[0];
+        lines.push(fancy ? colorizeGrid(firstLine).trimEnd() : firstLine.trimEnd());
+
+        if (wrappedLines.length > 1) {
+          const stem = buildStemPattern(row);
+          for (let i = 1; i < wrappedLines.length; i++) {
+            const contLine = stem + "  " + wrappedLines[i];
+            lines.push(fancy ? colorizeGrid(contLine).trimEnd() : contLine.trimEnd());
+          }
+        }
+      }
     } else {
       // Show edge labels on the row directly below their source node
       const nodeRow = row - 1;
       const labels = edgeLabelsByNode.get(nodeRow);
+      let line = gridLine;
       if (labels && labels.length > 0) {
         const joined = labels.join(", ");
         const paddedLabel = fancy ? COLORS.edgeLabel(joined) : joined;
         line += "  " + paddedLabel;
       }
+      lines.push(fancy ? colorizeGrid(line).trimEnd() : line.trimEnd());
     }
-
-    if (fancy) {
-      line = colorizeGrid(line);
-    }
-    lines.push(line.trimEnd());
   }
 
   return lines.join("\n");
