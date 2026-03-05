@@ -28,8 +28,35 @@ function findViewer(candidates: string[]): string | null {
   return null;
 }
 
+function chafaUsesPixelProtocol(): boolean {
+  if (!commandExists("chafa")) return false;
+  try {
+    // 1x1 red PNG (67 bytes)
+    const testPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8BQDwAEgAF/pooBPQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const output = execSync("chafa --size=1x1", {
+      input: testPng,
+      timeout: 3000,
+    }).toString();
+    // Pixel protocols start with specific escape sequences:
+    // Sixel: ESC P (DCS)
+    // Kitty: ESC _ G (APC)
+    // iTerm2: ESC ] 1337
+    // Character-block output is just ANSI SGR sequences (ESC [)
+    return (
+      output.includes("\x1bP") ||
+      output.includes("\x1b_G") ||
+      output.includes("\x1b]1337")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function canRenderInlineImage(): boolean {
-  return commandExists("dot") && findViewer(INLINE_VIEWERS) !== null;
+  return commandExists("dot") && chafaUsesPixelProtocol();
 }
 
 export function renderImage(graph: RevisionGraph): void {
